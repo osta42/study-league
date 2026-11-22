@@ -1218,6 +1218,7 @@ input[type=number]:focus, input[type=text]:focus { outline: none; border-color: 
           <strong id="clockBtnText">Clock in</strong>
         </button>
         <button class="link-btn" id="signOutBtn" type="button" hidden>Log out of my profile</button>
+        <button class="link-btn" id="ghostBtn" type="button" hidden></button>
       </div>
     </div>
   </header>
@@ -1779,7 +1780,7 @@ const HEARTBEAT_MS = 60000;
         slot, uid: h.uid, empty: false, name,
         avatar: AVATARS.includes(h.m.avatar) ? h.m.avatar : DEFAULT_AV[slot],
         color: COLORS[slot],
-        clockedInAt: typeof h.m.clockedInAt === 'number' && h.m.clockedInAt > 0 ? h.m.clockedInAt : null,
+        clockedInAt: (h.uid === S.me && ghostSince()) || (typeof h.m.clockedInAt === 'number' && h.m.clockedInAt > 0 ? h.m.clockedInAt : null),
         lastSeen: Number(h.m.lastSeen) || 0,
         photo: validPhoto(S.photos[h.uid] && S.photos[h.uid].data),
         banner: BANNER_IDS.includes(h.m.banner) ? h.m.banner : null,
@@ -1810,6 +1811,38 @@ const HEARTBEAT_MS = 60000;
     if (!p.bannerImg && p.banner) el.dataset.b = p.banner; else delete el.dataset.b;
   }
   const mine = () => (S.me ? PS.find(p => p.uid === S.me) : null) || null;
+
+  /* Hidden mode: only on devices unlocked with the secret code (?ghost=<code> once), and only
+   * for the profile that device was unlocked on. While on, this device sends no "online"
+   * heartbeat and keeps the clock-in time locally, so others see you as offline. The session
+   * is saved normally when you clock out. */
+  const GHOST_HASH = '1b55802d605dfd4bc5588655cd8fc3cc3f785f5308c0c6b9cb1548208d224e48';
+  const GHOST_KEY = 'studyLeague.ghost';
+  function ghostState() {
+    try { const g = JSON.parse(localStorage.getItem(GHOST_KEY) || 'null'); return g && g.unlocked ? g : null; }
+    catch (e) { return null; }
+  }
+  function setGhostState(g) { try { localStorage.setItem(GHOST_KEY, JSON.stringify(g)); } catch (e) { /* optional */ } }
+  function ghostAvail() {
+    const g = ghostState();
+    if (!g || !S.me) return false;
+    if (!g.pid) { g.pid = S.me; setGhostState(g); }   // bind to the first profile used after unlocking
+    return g.pid === S.me;
+  }
+  const ghostOn = () => ghostAvail() && !!ghostState().on;
+  const ghostSince = () => (ghostOn() && Number(ghostState().since) > 0 ? Number(ghostState().since) : null);
+  function setGhostSince(t) { const g = ghostState(); if (g) { g.since = t || null; setGhostState(g); } }
+  (async () => {
+    const params = new URLSearchParams(location.search), code = params.get('ghost');
+    if (code === null) return;
+    params.delete('ghost');
+    history.replaceState(null, '', location.pathname + (params.toString() ? '?' + params : '') + location.hash);
+    try {
+      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(code.trim()));
+      const hex = [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+      if (hex === GHOST_HASH && !ghostState()) { setGhostState({ unlocked: true, pid: S.me || null, on: false, since: null }); renderAll(); }
+    } catch (e) { /* optional */ }
+  })();
   const byUid = uid => PS.find(p => p.uid === uid);
   function entries() {
     const out = [];
@@ -1909,7 +1942,11 @@ const HEARTBEAT_MS = 60000;
       btn.classList.toggle('on', !!me.clockedInAt);
       $('#clockBtnLabel').textContent = me.clockedInAt ? 'Studying · tap to clock out' : 'Ready to study?';
       $('#clockBtnText').innerHTML = me.clockedInAt ? `<span data-clock="${me.clockedInAt}">${fmtClock(Date.now() - me.clockedInAt)}</span>` : 'Clock in';
+      if (ghostOn()) $('#clockBtnLabel').textContent = me.clockedInAt ? '👻 Studying hidden · tap to clock out' : '👻 Hidden · ready to study?';
     }
+    const gb = $('#ghostBtn');
+    gb.hidden = !me || !ghostAvail();
+    if (!gb.hidden) gb.textContent = ghostOn() ? '👻 Hidden mode: ON (others see you offline)' : '👻 Hidden mode: off';
   }
 
   const lbRows = {};
@@ -2312,6 +2349,7 @@ const HEARTBEAT_MS = 60000;
     const me = mine();
     if (!me) return;
     if (!me.clockedInAt) {
+      if (ghostOn()) { setGhostSince(Date.now()); buildParticipants(); renderAll(); toast('👻 Clocked in hidden. Others see you as offline.'); return; }
       if (await updateMe({ clockedInAt: Date.now() })) toast('⏱ Clocked in. Everyone can see you studying!');
       return;
     }
@@ -2330,8 +2368,13 @@ const HEARTBEAT_MS = 60000;
   }
   $('#clockHours').addEventListener('input', updateClockPts);
   $('#clockKeep').addEventListener('click', () => clockModal.close());
+  /* End the clock-in: hidden ones only live on this device; public ones are on the profile. */
+  async function clearClockIn() {
+    if (ghostSince()) { setGhostSince(null); buildParticipants(); renderAll(); return true; }
+    return updateMe({ clockedInAt: null });
+  }
   $('#clockDiscard').addEventListener('click', async () => {
-    if (await updateMe({ clockedInAt: null })) toast('Clocked out. Nothing was saved.');
+    if (await clearClockIn()) toast('Clocked out. Nothing was saved.');
     clockModal.close();
   });
   $('#clockSave').addEventListener('click', async () => {
@@ -2347,7 +2390,7 @@ const HEARTBEAT_MS = 60000;
     const before = weeklyLeaderUid();
     const data = { date, hours: want, subject, createdAt: clockEnd, startedAt: me.clockedInAt, source: 'timer' };
     if (!(await saveSession(newId(), data))) return;
-    await updateMe({ clockedInAt: null });
+    await clearClockIn();
     clockModal.close();
     toast(`🎉 +${fmtPts(pts(want))} pts saved!`);
     celebrate(pts(want));
@@ -3514,9 +3557,27 @@ const HEARTBEAT_MS = 60000;
 
   /* Online heartbeat: while the page is open and visible, refresh lastSeen once a minute. */
   function beat() {
-    if (!S.me || !S.members[S.me] || document.hidden) return;
+    if (!S.me || !S.members[S.me] || document.hidden || ghostOn()) return;
     FB.updateDoc(meRef(), { lastSeen: Date.now() }).catch(() => {});
   }
+  /* Toggle hidden mode. Turning it on moves a running clock-in off your profile and marks
+   * you offline; turning it off publishes a running hidden clock-in and resumes the heartbeat. */
+  $('#ghostBtn').addEventListener('click', async () => {
+    if (!ghostAvail()) return;
+    const g = ghostState(), me = mine();
+    if (!g.on) {
+      const running = me && me.clockedInAt;
+      if (!(await updateMe({ clockedInAt: null, lastSeen: 0 }))) return;
+      setGhostState({ ...ghostState(), on: true, since: running || null });
+      toast('👻 Hidden mode on. Others see you as offline.');
+    } else {
+      const since = ghostSince();
+      if (!(await updateMe({ clockedInAt: since || null, lastSeen: Date.now() }))) return;
+      setGhostState({ ...ghostState(), on: false, since: null });
+      toast(since ? 'Hidden mode off. Everyone can see you studying now.' : 'Hidden mode off. You show as online again.');
+    }
+    buildParticipants(); renderAll();
+  });
   setInterval(beat, HEARTBEAT_MS);
   setInterval(renderAll, 30000);   // let "online" fade to "offline" without new data
   document.addEventListener('visibilitychange', () => { if (!document.hidden) beat(); });
