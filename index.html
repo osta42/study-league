@@ -1020,12 +1020,6 @@ input[type=number]:focus, input[type=text]:focus { outline: none; border-color: 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
-/* ===== Ansh only: his photo plastered over his screen ===== */
-.ansh-wall { position: fixed; inset: 0; z-index: 10000; overflow: hidden; pointer-events: none; transition: opacity .6s; }
-.ansh-wall.bye { opacity: 0; }
-.ansh-wall img { position: absolute; width: clamp(110px, 22vw, 260px); border-radius: 10px; border: 4px solid #fff; box-shadow: 0 8px 24px rgba(0,0,0,.45); transform: translate(-50%,-50%) rotate(var(--r)) scale(0); animation: anshSlap .35s cubic-bezier(.2,1.6,.4,1) forwards; animation-delay: var(--d); }
-.ansh-wall img.big { width: clamp(220px, 55vw, 560px); z-index: 2; }
-@keyframes anshSlap { to { transform: translate(-50%,-50%) rotate(var(--r)) scale(1); } }
 /* ===== Live (Activity | Posts | Chat): big, full width, each tab scrolls inside ===== */
 .live-wide { --pane-h: clamp(560px, 80vh, 920px); }
 .live-wide .feed { height: var(--pane-h); max-height: none; }
@@ -2202,7 +2196,6 @@ const HEARTBEAT_MS = 60000;
       renderHeader();
       renderFab();
       renderYou();
-      anshWall();
       renderLeaderboard();
       renderPlayers();
       renderFeed();
@@ -3160,35 +3153,10 @@ const HEARTBEAT_MS = 60000;
   $('#yearView').addEventListener('click', e => { const c = e.target.closest('[data-date]'); if (c) openDay(c.dataset.date); });
   recapModal.addEventListener('click', e => { if (e.target === recapModal || e.target.closest('[data-close]')) recapModal.close(); });
 
-  /* ---------- Ansh only (s3): his own photo, plastered all over his screen ---------- */
-  /* Shows for 20s every time he opens the tab or comes back to it. Clicks pass straight through, so the site still works. */
-  let anshShown = false, anshTimer;
-  function anshWall(force) {
-    if (!force && (anshShown || S.me !== 's3' || !S.loaded)) return;
-    anshShown = true;
-    const old = document.querySelector('.ansh-wall');
-    if (old) old.remove();
-    clearTimeout(anshTimer);
-    const w = document.createElement('div');
-    w.className = 'ansh-wall';
-    const n = 28, src = 'ansh.jpg';
-    let html = '';
-    for (let i = 0; i < n; i++) {
-      html += `<img src="${src}" alt="" style="left:${Math.random() * 100}%;top:${Math.random() * 100}%;--r:${Math.round(Math.random() * 60 - 30)}deg;--d:${(i * 0.07).toFixed(2)}s">`;
-    }
-    html += `<img class="big" src="${src}" alt="" style="left:50%;top:48%;--r:-4deg;--d:${(n * 0.07).toFixed(2)}s">`;
-    w.innerHTML = html;
-    document.body.appendChild(w);
-    anshTimer = setTimeout(() => { w.classList.add('bye'); setTimeout(() => w.remove(), 700); }, 20000);
-  }
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && S.me === 's3' && S.loaded) anshWall(true);
-  });
-
   /* Test hook for local development only (never present on the live site). */
   if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') {
     window.__studyLeague = { S, FB, confetti, renderRecap, shrinkPhoto: f => shrinkPhoto(f), buildParticipants, openAvatarPicker: () => openAvatarPicker(),
-      cropTest: (img, o) => cropImage(img, o), anshWall, postsTest: (p, c, r) => { posts = p; postComments = c; postReacts = r; $('#posts')._h = ''; renderPosts(); },
+      cropTest: (img, o) => cropImage(img, o), postsTest: (p, c, r) => { posts = p; postComments = c; postReacts = r; $('#posts')._h = ''; renderPosts(); },
       testUnlock: id => { unlockQ.push(ACH_BY_ID[id]); nextUnlock(); },
       testRankUp: t => { unlockQ.push({ rankUp: true, tier: t, ico: RANKS[t].ico, name: `${RANKS[t].name} Rank`, desc: `You completed every ${TIERS[t].label} achievement.` }); nextUnlock(); }, openAch: s => openAch(s), SUM: () => SUM, recapModal, ranked, periodStats, renderAll, currentStart, addDays, lbRows, prevRanks };
   }
