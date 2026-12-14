@@ -2302,7 +2302,40 @@ const HEARTBEAT_MS = 60000;
 
   /* ---------- Clock in / out ---------- */
   const clockModal = $('#clockModal');
-  let clockEnd = 0;
+  let clockEnd = 0, clockStart = 0;
+  /* Week end: at Monday 00:00 a running clock-in is settled. The hours up to midnight are
+   * saved on the day the timer started, so they count for the week that just ended, and the
+   * timer carries on from 00:00 in the new week. Only this player's own device can save their
+   * sessions, so if the app is closed at midnight it settles the next time it opens. The
+   * session id is fixed per clock-in, so two tabs settling at once write the same session.
+   * Returns the new start time (or null if the timer was stopped), or undefined if nothing to do. */
+  let settling = false;
+  async function settleWeekEnd() {
+    if (settling || !S.db || !S.me || !S.members[S.me] || !S.sessions[S.me] || clockModal.open) return;
+    const since = Number(S.members[S.me].clockedInAt) || 0;
+    const weekStart = currentStart('week').getTime();
+    if (!(since > 0) || since >= weekStart) return;
+    settling = true;
+    try {
+      const boundary = addDays(startOfWeek(new Date(since)), 7).getTime();
+      const date = ymd(new Date(since)), id = 'wk' + since.toString(36);
+      const used = Object.entries(S.sessions[S.me])
+        .filter(([k, e]) => k !== id && e && e.date === date)
+        .reduce((a, [, e]) => a + (Number(e.hours) || 0), 0);
+      const hours = Math.min(Math.round((boundary - since) / 36000) / 100, 24, Math.floor((24 - used) * 100) / 100);
+      if (hours > 0 && !(await saveSession(id, { date, hours, subject: '', createdAt: boundary, startedAt: since, source: 'timer', auto: 'weekEnd' }))) return;
+      /* Keep the timer going into this week; a clock-in left running past a whole week is stopped. */
+      const next = boundary === weekStart ? boundary : null;
+      if (!(await updateMe({ clockedInAt: next }))) return;
+      if (hours > 0) {
+        toast(`🏁 Week closed! +${fmtPts(pts(hours))} pts from your running session went to last week.${next ? ' Your timer keeps going.' : ''}`, null, null, true);
+        celebrate(pts(hours));
+      }
+      return next;
+    } finally { settling = false; }
+  }
+  setInterval(settleWeekEnd, 30000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) settleWeekEnd(); });
   $('#clockBtn').addEventListener('click', async () => {
     const me = mine();
     if (!me) return;
@@ -2310,8 +2343,13 @@ const HEARTBEAT_MS = 60000;
       if (await updateMe({ clockedInAt: Date.now() })) toast('⏱ Clocked in. Everyone can see you studying!');
       return;
     }
+    /* Clocking out after the week ended: close last week first, then time only this week. */
+    const moved = await settleWeekEnd();
+    if (moved === null) return;
+    const started = moved || me.clockedInAt;
+    clockStart = started;
     clockEnd = Date.now();
-    const ms = clockEnd - me.clockedInAt, h = Math.round(ms / 36000) / 100;
+    const ms = clockEnd - started, h = Math.round(ms / 36000) / 100;
     $('#clockElapsed').textContent = fmtClock(ms);
     $('#clockWarn').hidden = ms < 10 * 3600000;
     $('#clockHours').value = h;
@@ -2336,11 +2374,12 @@ const HEARTBEAT_MS = 60000;
     if (!(want > 0)) { toast('Enter the hours to save, or choose Discard.'); return; }
     if (want > 24) { toast('One session can be at most 24 hours. Lower the hours.'); return; }
     /* One session, dated to the local day the timer started, so a full hour is never split. */
-    const date = ymd(new Date(me.clockedInAt));
+    const startedAt = clockStart || me.clockedInAt;
+    const date = ymd(new Date(startedAt));
     if (myHoursOn(date) + want > 24) { toast(`That would be over 24h on ${date}. Lower the hours.`); return; }
     const subject = $('#clockSubject').value.trim().slice(0, 40);
     const before = weeklyLeaderUid();
-    const data = { date, hours: want, subject, createdAt: clockEnd, startedAt: me.clockedInAt, source: 'timer' };
+    const data = { date, hours: want, subject, createdAt: clockEnd, startedAt, source: 'timer' };
     if (!(await saveSession(newId(), data))) return;
     await updateMe({ clockedInAt: null });
     clockModal.close();
@@ -3457,6 +3496,7 @@ const HEARTBEAT_MS = 60000;
         snap.docs.forEach(d => { m[d.id] = d.data(); });
         S.sessions[uid] = m;
         renderAll();
+        if (uid === S.me) settleWeekEnd();
       }, () => {});
     });
     Object.keys(sessionSubs).forEach(uid => {
